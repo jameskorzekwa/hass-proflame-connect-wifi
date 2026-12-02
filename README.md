@@ -34,6 +34,41 @@ Platform | Description
 
 <!---->
 
+## Thermostat and Smart run in Home Assistant
+
+On Proflame 2 fireplaces the IFC's own Thermostat and Smart modes are run by
+the handheld remote, which measures the room and calls for flame. Selected over
+Wi-Fi without the remote, those modes switch the fan and light on but never
+light the burner. This integration therefore never sends them: when you choose
+the **Thermostat** or **Smart** preset (climate entity, fireplace switch or
+HVAC "heat" returning to them), Home Assistant runs the thermostat and keeps
+the fireplace in **Manual** mode:
+
+| | |
+| --- | --- |
+| Heating | Manual at a flame height: Thermostat uses the flame last used in Manual (or set while it runs); Smart uses one level per °F below the target (1–6) and steps down as the room warms |
+| Idle | Manual with flame 0, so the fan and light keep running |
+| Switching | Heat at target − 0.5 °F or below, stop at target + 0.5 °F or above; automatic on/off switches at least 5 minutes apart, Smart flame steps at least 5 minutes apart; choosing the preset or changing the target acts at once |
+| Room temperature | The sensor chosen in the integration's options, or the fireplace's own reading (the remote's sensor) when none is chosen |
+| No temperature | A missing, unavailable, non-numeric or implausible (outside 32–104 °F) reading puts the flame out at once, as does a chosen sensor that hasn't reported for 60 minutes (its `last_reported`; Home Assistant before 2024.3 only records changes, so there an unchanged reading counts as silent). The fireplace's own reading arrives only when it changes, so it has no silence check: auto-off is the backstop |
+| Auto-off | The fireplace turns off (sent again until it reports Off) after a set time without a change made in Home Assistant to the preset, target or flame (options; default 8 hours, 0 disables it). Changes made with the remote or app don't restart the timer |
+| Home Assistant stops, or the integration is unloaded | The flame is put out (Manual, flame 0), including an ignition still on its way; after a restart or reload (such as an options change) the thermostat resumes if the fireplace is still in Manual, at the same Thermostat flame, and relights if the room needs heat. Disabling or deleting the integration leaves the fireplace idle in Manual |
+| Stops by itself | When the fireplace is turned off, put into the remote's own thermostat mode or has its flame changed outside Home Assistant, and when a flame or the switch to Manual it commanded doesn't appear in the reported state within 20 seconds (it then also sends flame 0) |
+
+Setting the flame height while Thermostat runs changes its flame; setting it to
+0 turns the fireplace off. The climate entity reports `hvac_action` heating
+only while the fireplace reports Manual with a flame, plus the attributes
+`thermostat_active`, `thermostat_status`, `thermostat_flame`,
+`room_temperature_source` and `auto_off_at`. The integration refuses to send
+`main_mode` 2 or 3 at all. If Home Assistant crashes or loses power while the burner is lit,
+the fireplace keeps burning in Manual until it is turned off.
+
+Options (**Settings → Devices & services → Proflame Fireplace → Configure**):
+
+- **Room temperature sensor**: any `sensor` with device class temperature in
+  °F or °C. Leave empty to use the fireplace's own reading.
+- **Turn off after (hours without a change)**: 0–24, default 8, 0 = never.
+
 ## Connection recovery
 
 The integration reconnects automatically after a WebSocket close, network error,
@@ -53,7 +88,7 @@ All six platforms are currently created unconditionally. Their baseline is:
 
 | Protocol field | Required value | Used by |
 | --- | --- | --- |
-| `main_mode` | Integer 0–3 | Climate mode/preset, power, fan, flame |
+| `main_mode` | Integer 0–3 | Climate mode/preset, power, fan, flame (2/3 are only reported, never sent) |
 | `flame_control` | Integer 0–6 | Flame level, climate preset, restored flame |
 | `fan_control` | Integer 0–6 | Fan level and restoration |
 | `lamp_control` | Integer 0–6 | Light brightness and restoration |
@@ -87,8 +122,9 @@ limits match the integration's supported 5–35 °C / 41–95 °F setpoints even
 off. No undocumented range is imposed on the room-temperature sensor beyond
 requiring an integer. `fw_revision`, `burner_status`, `remote_control`,
 `auxiliary_out`, and `split_flow` aren't read by the enabled controls and aren't
-required. Readiness does not establish actual burner activity; the existing
-climate heating indication is inferred from mode/preset, not `burner_status`.
+required. Readiness does not establish actual burner activity: the climate
+heating indication is inferred from the reported mode and flame, not
+`burner_status` (this fireplace's dongle doesn't report it).
 
 Entities become unavailable when connection loss is detected,
 before socket cleanup completes. Commands issued while unavailable and unsent

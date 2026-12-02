@@ -14,12 +14,22 @@ from homeassistant.const import (
     CONF_PORT,
     CONF_UNIQUE_ID,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import selector
 from homeassistant.helpers.device_registry import format_mac
 
 from .client import ProflameClient
-from .const import DEFAULT_DEVICE, DEFAULT_NAME, DEFAULT_PORT, DOMAIN
+from .const import (
+    CONF_AUTO_OFF_HOURS,
+    CONF_TEMPERATURE_SENSOR,
+    DEFAULT_AUTO_OFF_HOURS,
+    DEFAULT_DEVICE,
+    DEFAULT_NAME,
+    DEFAULT_PORT,
+    DOMAIN,
+    MAX_AUTO_OFF_HOURS,
+)
 
 DISCOVERY_CONFIRM_SCHEMA = vol.Schema(
     {
@@ -91,6 +101,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
     MINOR_VERSION = 0
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> config_entries.OptionsFlow:
+        """Return the thermostat options flow."""
+        return ProflameOptionsFlow(config_entry)
 
     @property
     def _device(self):
@@ -206,4 +224,50 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders=self.context["title_placeholders"],
             errors={},
             step_id="discovery_confirm",
+        )
+
+
+def build_options_schema(options: dict[str, Any]) -> vol.Schema:
+    """Thermostat options: room temperature sensor and automatic turn-off."""
+    return vol.Schema(
+        {
+            vol.Optional(
+                CONF_TEMPERATURE_SENSOR,
+                description={"suggested_value": options.get(CONF_TEMPERATURE_SENSOR)},
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain="sensor", device_class="temperature"
+                )
+            ),
+            vol.Required(
+                CONF_AUTO_OFF_HOURS,
+                default=options.get(CONF_AUTO_OFF_HOURS, DEFAULT_AUTO_OFF_HOURS),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0,
+                    max=MAX_AUTO_OFF_HOURS,
+                    step=0.5,
+                    unit_of_measurement="h",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+        }
+    )
+
+
+class ProflameOptionsFlow(config_entries.OptionsFlow):
+    """Choose the thermostat's room temperature sensor and auto-off time."""
+
+    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
+        """Keep the entry; newer HA also provides it as config_entry."""
+        self._entry = config_entry
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Show and save the options."""
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+        return self.async_show_form(
+            step_id="init", data_schema=build_options_schema(dict(self._entry.options))
         )

@@ -11,11 +11,13 @@ from .const import (
     MIN_FAN_SPEED,
     MIN_FLAME_HEIGHT,
     MIN_LIGHT_BRIGHTNESS,
+    REMOTE_THERMOSTAT_MODES,
     ApiAttrs,
     OperatingMode,
     PilotMode,
     Preset,
 )
+from .thermostat import SoftwareThermostat
 from .util import Temperature, constrain
 
 
@@ -31,6 +33,8 @@ class ProflameClient(ProflameClientBase):
         self._stored_mode = OperatingMode.MANUAL
         self._stored_mode_adjustable = OperatingMode.MANUAL
         self.register_callback(self._track_state)
+        # Thermostat and Smart run here, never in the IFC (see thermostat.py).
+        self.thermostat = SoftwareThermostat(self)
 
     def _track_state(self, key, value) -> None:
         """Track specific state changes to provide enhanced functionality."""
@@ -38,10 +42,14 @@ class ProflameClient(ProflameClientBase):
             return
         if key == ApiAttrs.FAN_SPEED and value > 0:
             self._stored_fan_speed = value
-        if key == ApiAttrs.FLAME_HEIGHT and value > 0:
-            self._stored_flame = value
         if key == ApiAttrs.LIGHT_BRIGHTNESS and value > 0:
             self._stored_light_brightness = value
+        if self.thermostat.active:
+            # The thermostat's own flames and Manual mode aren't the user's
+            # choice; the thermostat records those itself.
+            return
+        if key == ApiAttrs.FLAME_HEIGHT and value > 0:
+            self._stored_flame = value
         if key == ApiAttrs.OPERATING_MODE and value > 0:
             if not (value == OperatingMode.MANUAL and self.flame_height == 0):
                 self._stored_mode = value
@@ -75,6 +83,8 @@ class ProflameClient(ProflameClientBase):
         """Get the current HVAC heating status."""
         if self.preset is None:
             return None
+        if self.thermostat.active:
+            return HVACAction.HEATING if self.thermostat.burning else HVACAction.IDLE
         if self.preset == Preset.OFF:
             return HVACAction.OFF
         return HVACAction.HEATING
@@ -114,6 +124,10 @@ class ProflameClient(ProflameClientBase):
         """Get the current state of the fireplace as represented by a preset."""
         if self.get_state(ApiAttrs.FLAME_HEIGHT) is None:
             return None
+        if self.thermostat.mode == OperatingMode.THERMOSTAT:
+            return Preset.THERMOSTAT
+        if self.thermostat.mode == OperatingMode.SMART:
+            return Preset.SMART
         cur_mode = self.operating_mode
         if cur_mode == OperatingMode.OFF:
             return Preset.OFF
@@ -125,6 +139,20 @@ class ProflameClient(ProflameClientBase):
             return Preset.THERMOSTAT
         if cur_mode == OperatingMode.SMART:
             return Preset.SMART
+
+    @property
+    def preset_is_on(self) -> bool:
+        """Return True when the current preset is anything but Off."""
+        return self.preset not in (None, Preset.OFF)
+
+    @property
+    def stored_flame(self) -> int:
+        """Return the flame height last used in Manual."""
+        return self._stored_flame
+
+    def remember_mode(self, mode: OperatingMode) -> None:
+        """Record the mode to return to when the fireplace is turned on."""
+        self._stored_mode = mode
 
     @property
     def target_temperature(self) -> float | None:
@@ -150,6 +178,9 @@ class ProflameClient(ProflameClientBase):
         """Set the fireplace to the last heat generating configuration."""
         if self.preset != Preset.OFF:
             return
+        if self._stored_mode in REMOTE_THERMOSTAT_MODES:
+            self.thermostat.start(self._stored_mode)
+            return
         self.set_operating_mode(self._stored_mode)
         self.set_flame_height(self._stored_flame)
 
@@ -170,10 +201,25 @@ class ProflameClient(ProflameClientBase):
     def set_flame_height(self, height: int) -> None:
         """Set the height of the flame in manual mode."""
         constrained = constrain(height, MIN_FLAME_HEIGHT, MAX_FLAME_HEIGHT)
+        if self.thermostat.active:
+            if constrained > 0:
+                self._stored_flame = constrained
+                self.thermostat.set_flame(constrained)
+                return
+            # Flame 0 turns the fireplace off, ending the thermostat.
+            self.thermostat.stop()
+            self.set_state(ApiAttrs.FLAME_HEIGHT, 0)
+            self.set_auxiliary(False)
+            return
         was_on = self.preset not in (None, Preset.OFF)
         self.set_state(ApiAttrs.FLAME_HEIGHT, constrained)
         if constrained > 0 and self.operating_mode not in ADJUSTABLE_MODES:
-            self.set_operating_mode(self._stored_mode_adjustable)
+            mode = self._stored_mode_adjustable
+            # A flame lights the fireplace in Manual; the remote's thermostat
+            # modes would leave it unlit.
+            if mode in REMOTE_THERMOSTAT_MODES:
+                mode = OperatingMode.MANUAL
+            self.set_operating_mode(mode)
         elif (
             constrained == 0 and was_on and self.operating_mode == OperatingMode.MANUAL
         ):
@@ -190,7 +236,14 @@ class ProflameClient(ProflameClientBase):
 
         The light (AUX output) follows the fireplace: it is switched on when the
         fireplace is turned on from off, and off when the fireplace turns off.
+
+        Thermostat and Smart start the thermostat in Home Assistant instead of
+        the IFC's own modes, which only light the burner for the remote.
         """
+        if mode in REMOTE_THERMOSTAT_MODES:
+            self.thermostat.start(mode)
+            return
+        self.thermostat.stop()
         was_on = self.preset not in (None, Preset.OFF)
         self.set_state(ApiAttrs.OPERATING_MODE, mode)
         if mode == OperatingMode.OFF:
@@ -204,6 +257,8 @@ class ProflameClient(ProflameClientBase):
 
     def set_preset(self, preset: Preset):
         """Set the fireplace state based on a preset."""
+        if preset in (Preset.OFF, Preset.MANUAL):
+            self.thermostat.stop()
         if preset == Preset.OFF:
             if self.operating_mode != OperatingMode.OFF:
                 self.turn_off()
@@ -218,17 +273,28 @@ class ProflameClient(ProflameClientBase):
 
     def set_target_temperature(self, temperature: Temperature) -> None:
         """Set the desired temperature for themostat based modes."""
+        value = None
         if self.temperature_unit == UnitOfTemperature.CELSIUS:
-            self.set_state(
-                ApiAttrs.TARGET_TEMPERATURE, int(temperature.to_celcius() * 10)
-            )
+            value = int(temperature.to_celcius() * 10)
         if self.temperature_unit == UnitOfTemperature.FAHRENHEIT:
-            self.set_state(
-                ApiAttrs.TARGET_TEMPERATURE, int(temperature.to_fahrenheit() * 10)
-            )
+            value = int(temperature.to_fahrenheit() * 10)
+        if value is None:
+            return
+        # The thermostat acts on the new target as soon as the fireplace
+        # reports it.
+        self.thermostat.user_change(value)
+        self.set_state(ApiAttrs.TARGET_TEMPERATURE, value)
+
+    def set_state(self, field: str, value: int) -> None:
+        """Send a state update, never selecting the remote's thermostat modes."""
+        if field == ApiAttrs.OPERATING_MODE and value in REMOTE_THERMOSTAT_MODES:
+            self._warning("Refusing to send main_mode %s (needs the remote)", value)
+            return
+        super().set_state(field, value)
 
     def turn_off(self):
         """Turn off full device."""
+        self.thermostat.stop()
         self.set_operating_mode(OperatingMode.OFF)
 
     def turn_off_fan(self):

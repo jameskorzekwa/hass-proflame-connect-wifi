@@ -62,5 +62,21 @@
         "name": "Pilot"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Thermostat",
+        "description": "Thermostat and Smart run in Home Assistant: the fireplace's own thermostat modes only light the burner when the handheld remote runs them. Home Assistant keeps the fireplace in Manual and switches the flame on and off from the room temperature.",
+        "data": {
+          "temperature_sensor": "Room temperature sensor",
+          "auto_off_hours": "Turn off after (hours without a change)"
+        },
+        "data_description": {
+          "temperature_sensor": "Leave empty to use the temperature the fireplace reports (the remote's sensor). That reading arrives only when it changes, so it can't be checked for a sensor that stopped reporting; a chosen sensor that is silent for 60 minutes puts the flame out.",
+          "auto_off_hours": "Thermostat and Smart turn the fireplace off after this long without a change to the mode, target or flame. 0 turns this off."
+        }
+      }
+    }
   }
 }

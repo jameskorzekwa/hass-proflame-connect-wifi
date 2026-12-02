@@ -1,4 +1,5 @@
-"""Provides light control for Proflame fireplaces."""
+"""Provides thermostat control for Proflame fireplaces."""
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.climate import (
@@ -12,6 +13,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
 
 from .client import Temperature
 from .const import (
@@ -19,6 +22,7 @@ from .const import (
     MAX_TEMPERATURE,
     MIN_TEMPERATURE,
     PROFLAME_COORDINATOR,
+    OperatingMode,
     Preset,
 )
 from .coordinator import ProflameDataCoordinator
@@ -39,8 +43,20 @@ async def async_setup_entry(
     async_add_entities([climate])
 
 
-class ProflameClimate(ProflameEntity, ClimateEntity):
-    """Creates a device to control fireplace lights."""
+ATTR_AUTO_OFF_AT = "auto_off_at"
+ATTR_ROOM_TEMPERATURE_SOURCE = "room_temperature_source"
+ATTR_THERMOSTAT_ACTIVE = "thermostat_active"
+ATTR_THERMOSTAT_FLAME = "thermostat_flame"
+ATTR_THERMOSTAT_STATUS = "thermostat_status"
+
+THERMOSTAT_PRESETS = {
+    Preset.THERMOSTAT: OperatingMode.THERMOSTAT,
+    Preset.SMART: OperatingMode.SMART,
+}
+
+
+class ProflameClimate(ProflameEntity, ClimateEntity, RestoreEntity):
+    """Fireplace mode, with Thermostat and Smart run by Home Assistant."""
 
     _attr_hvac_modes = [
         HVACMode.HEAT,
@@ -69,8 +85,45 @@ class ProflameClimate(ProflameEntity, ClimateEntity):
 
     @property
     def current_temperature(self) -> float | None:
-        """Return the current fireplace mode."""
-        return self._device.current_temperature
+        """Return the room temperature the thermostat uses."""
+        return self.coordinator.current_temperature
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Report what the thermostat in Home Assistant is doing."""
+        thermostat = self._device.thermostat
+        deadline = thermostat.auto_off_deadline
+        return {
+            ATTR_THERMOSTAT_ACTIVE: thermostat.active,
+            ATTR_THERMOSTAT_STATUS: thermostat.status,
+            ATTR_THERMOSTAT_FLAME: thermostat.flame if thermostat.active else None,
+            ATTR_ROOM_TEMPERATURE_SOURCE: self.coordinator.room_temperature_status,
+            ATTR_AUTO_OFF_AT: (
+                None
+                if deadline is None
+                else dt_util.utc_from_timestamp(round(deadline)).isoformat()
+            ),
+        }
+
+    async def async_added_to_hass(self) -> None:
+        """Resume a thermostat that was running before a restart."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is None or not last.attributes.get(ATTR_THERMOSTAT_ACTIVE):
+            return
+        mode = THERMOSTAT_PRESETS.get(last.attributes.get("preset_mode"))
+        if mode is None:
+            return
+        remaining = None
+        auto_off_at = last.attributes.get(ATTR_AUTO_OFF_AT)
+        if isinstance(auto_off_at, str):
+            deadline = dt_util.parse_datetime(auto_off_at)
+            if isinstance(deadline, datetime):
+                remaining = max(0.0, (deadline - dt_util.utcnow()).total_seconds())
+        flame = last.attributes.get(ATTR_THERMOSTAT_FLAME)
+        self.coordinator.async_restore_thermostat(
+            mode, remaining, flame if isinstance(flame, int) else None
+        )
 
     @property
     def hvac_action(self) -> HVACAction | None:
