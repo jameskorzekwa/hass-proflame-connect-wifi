@@ -593,3 +593,65 @@ def test_remote_modes_are_never_sent_even_directly(client):
     client.set_state(MODE, OperatingMode.SMART)
     client.set_state(MODE, OperatingMode.MANUAL)
     assert sent(client) == [{MODE: OperatingMode.MANUAL}]
+
+
+def test_warm_start_from_off_waits_for_manual(client, clock):
+    """Reports before Manual arrives don't confirm a warm start (review B1)."""
+    client.thermostat.room_f = 72.0
+    client.set_preset(Preset.SMART)
+    assert sent(client) == [{AUX: 1}, {FLAME: 0}, {MODE: OperatingMode.MANUAL}]
+    clear(client)
+    # The dongle reports aux and Manual, but not (yet) flame 0: flame 2 looks lit.
+    report_and_evaluate(client, auxiliary_out=1, main_mode=OperatingMode.MANUAL)
+    assert client.thermostat.active
+    assert sent(client) == []
+    clock.advance(THERMOSTAT_COMMAND_SETTLE)
+    client.thermostat.evaluate()
+    assert client.thermostat.active
+    assert sent(client) == [{FLAME: 0}]
+    echo(client)
+    client.thermostat.evaluate()
+    assert client.thermostat.active
+    assert client.thermostat.status.startswith("Idle")
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        ("auxiliary_out", "main_mode", "flame_control"),
+        ("auxiliary_out", "flame_control", "main_mode"),
+        ("main_mode", "flame_control", "auxiliary_out"),
+        ("flame_control", "main_mode", "auxiliary_out"),
+    ],
+)
+@pytest.mark.parametrize("room", [64.0, 72.0])
+def test_start_from_off_in_any_echo_order(client, clock, order, room):
+    """Every echo order of a start from Off ends active and as commanded."""
+    client.thermostat.room_f = room
+    client.set_preset(Preset.SMART)
+    commanded = {}
+    for command in sent(client):
+        commanded.update(command)
+    clear(client)
+    for key in order:
+        report_and_evaluate(client, **{key: commanded[ApiAttrs(key)]})
+    clock.advance(THERMOSTAT_COMMAND_SETTLE)
+    client.thermostat.evaluate()
+    assert client.thermostat.active
+    assert sent(client) == []
+    assert client.thermostat.burning == (room < 70)
+
+
+def test_target_change_during_start_doesnt_mask_remote_off(client, clock):
+    """A target change before Manual arrives can't turn an Off back on."""
+    from custom_components.proflame_connect_wifi.util import Temperature
+
+    client.thermostat.room_f = 72.0
+    client.set_preset(Preset.SMART)
+    client.set_target_temperature(Temperature.fahrenheit(71))
+    clear(client)
+    report_and_evaluate(client, main_mode=OperatingMode.OFF)
+    clock.advance(THERMOSTAT_COMMAND_SETTLE)
+    client.thermostat.evaluate()
+    assert not client.thermostat.active
+    assert all(c.get(MODE) != OperatingMode.MANUAL for c in sent(client))

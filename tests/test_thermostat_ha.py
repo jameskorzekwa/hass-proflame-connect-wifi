@@ -329,8 +329,19 @@ async def test_unload_puts_flame_out_before_closing(tmp_path):
     hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
     entry = MagicMock()
     entry.entry_id = "entry"
+    entry.disabled_by = None
     assert await async_unload_entry(hass, entry)
     assert order == ["flame out", "close"]
+    coordinator.thermostat.stop.assert_not_called()
+
+    # Disabled: the thermostat also stops, so enabling again won't relight.
+    hass.data[DOMAIN]["entry"] = {
+        PROFLAME_CLIENT: client,
+        PROFLAME_COORDINATOR: coordinator,
+    }
+    entry.disabled_by = "user"
+    assert await async_unload_entry(hass, entry)
+    coordinator.thermostat.stop.assert_called_once()
 
 
 async def test_restore_saved_flame(tmp_path):

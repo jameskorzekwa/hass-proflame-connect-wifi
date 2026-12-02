@@ -73,6 +73,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Nothing would run the thermostat any more: put its flame out. After a
     # reload (such as an options change) it resumes and relights if needed.
     await coordinator.async_put_flame_out("Unloading the integration")
+    if entry.disabled_by is not None:
+        # Disabled: don't resume (and relight) when it is enabled again.
+        coordinator.thermostat.stop("Stopped: the integration was disabled")
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         hass.data[DOMAIN].pop(entry.entry_id)
     await client.close()
