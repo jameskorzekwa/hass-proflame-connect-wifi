@@ -186,6 +186,9 @@ class SoftwareThermostat:
         client = self._client
         was_on = client.preset_is_on
         if not self.active:
+            # Only a start may switch the fireplace to Manual; a mode switch
+            # while running is already Manual or has Manual on its way.
+            self._starting = True
             stored = flame if flame is not None else client.stored_flame
             self._flame = constrain(stored, 1, MAX_FLAME_HEIGHT)
             self._expect_on = None
@@ -196,7 +199,6 @@ class SoftwareThermostat:
         self.mode = mode
         client.remember_mode(mode)
         self._fresh_start = True
-        self._starting = True
         self._mark_activity()
         if auto_off_remaining is not None and self.auto_off:
             elapsed = max(0.0, self.auto_off - auto_off_remaining)
@@ -274,8 +276,9 @@ class SoftwareThermostat:
             hours = (self.auto_off or 0) / 3600
             self.stop(f"Turned off: no changes for {hours:g} h")
             return
-        if self._mode_settling():
-            # The old mode, reported before our switch to Manual arrived.
+        if self._starting or self._mode_settling():
+            # The old mode, reported before our switch to Manual was sent
+            # (e.g. started while disconnected) or arrived.
             return
         self._stop_external(value)
 

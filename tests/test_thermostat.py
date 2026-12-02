@@ -655,3 +655,28 @@ def test_target_change_during_start_doesnt_mask_remote_off(client, clock):
     client.thermostat.evaluate()
     assert not client.thermostat.active
     assert all(c.get(MODE) != OperatingMode.MANUAL for c in sent(client))
+
+
+def test_preset_switch_during_start_doesnt_mask_remote_off(client, clock):
+    """Smart -> Thermostat before Manual arrives can't turn an Off back on."""
+    client.thermostat.room_f = 72.0
+    client.set_preset(Preset.SMART)
+    client.set_preset(Preset.THERMOSTAT)
+    clear(client)
+    report_and_evaluate(client, main_mode=OperatingMode.OFF)
+    clock.advance(THERMOSTAT_COMMAND_SETTLE)
+    client.thermostat.evaluate()
+    assert not client.thermostat.active
+    assert all(c.get(MODE) != OperatingMode.MANUAL for c in sent(client))
+
+
+def test_start_while_disconnected_runs_on_reconnect(client, clock):
+    """A start made while disconnected takes effect once reconnected."""
+    client._connected = False
+    client.set_preset(Preset.SMART)
+    assert client.thermostat.status == "Waiting for the fireplace connection"
+    client._connected = True
+    client.thermostat.handle_connection(True)
+    report_and_evaluate(client, main_mode=OperatingMode.OFF)
+    assert client.thermostat.active
+    assert sent(client)[-2:] == [{FLAME: 6}, {MODE: OperatingMode.MANUAL}]
