@@ -352,6 +352,14 @@ class ProflameClientBase:
         await self._close_socket()
         self._debug("Connection closed")
 
+    async def async_flush(self, timeout: float) -> None:
+        """Wait up to timeout seconds for queued commands to be sent."""
+        try:
+            async with asyncio.timeout(timeout):
+                await self._queue.join()
+        except TimeoutError:
+            self._warning("Commands still unsent after %s seconds", timeout)
+
     def get_state(self, field: str) -> int | None:
         """Query the state of the fireplace."""
         return self._state.get(field, None)

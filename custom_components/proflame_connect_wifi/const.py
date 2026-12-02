@@ -98,6 +98,32 @@ MIN_LIGHT_BRIGHTNESS = 0
 MAX_TEMPERATURE: Temperature = Temperature.celcius(35)
 MIN_TEMPERATURE: Temperature = Temperature.celcius(5)
 
+# Thermostat and Smart run in Home Assistant (see thermostat.py): the IFC's own
+# thermostat modes (main_mode 2/3) don't light the burner unless the handheld
+# remote is running them, so they are never sent to the fireplace.
+REMOTE_THERMOSTAT_MODES = (OperatingMode.THERMOSTAT, OperatingMode.SMART)
+# Heat at or below target - 0.5 °F, stop at or above target + 0.5 °F.
+THERMOSTAT_HYSTERESIS_F = 0.5
+# Minimum time between automatic burner on/off switches. Turning the thermostat
+# on, changing its target and losing the room temperature act immediately.
+THERMOSTAT_MIN_CYCLE = 5 * 60
+# Minimum time between Smart flame-height steps while burning.
+THERMOSTAT_SMART_STEP = 5 * 60
+# Time a command gets to show up in the fireplace's reported state.
+THERMOSTAT_COMMAND_SETTLE = 20
+# Seconds between thermostat decisions (it also decides on every change).
+THERMOSTAT_INTERVAL = 30
+# A room temperature outside this range (°F) is treated as unavailable.
+THERMOSTAT_VALID_ROOM_F = (32.0, 104.0)
+# A room temperature sensor that hasn't reported for this long is unavailable.
+THERMOSTAT_SENSOR_MAX_AGE = 60 * 60
+
+CONF_TEMPERATURE_SENSOR = "temperature_sensor"
+CONF_AUTO_OFF_HOURS = "auto_off_hours"
+# Thermostat/Smart turn the fireplace off after this many hours without a change.
+DEFAULT_AUTO_OFF_HOURS = 8.0
+MAX_AUTO_OFF_HOURS = 24.0
+
 # Every platform is enabled unconditionally. These are all fields read by its
 # controls; firmware, burner_status, remote_control, auxiliary_out and split_flow
 # aren't used by the enabled entities. None means an integer in tenths of a degree.

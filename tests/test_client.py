@@ -126,10 +126,19 @@ def test_turning_off_turns_light_off(client):
 
 
 def test_mode_change_while_on_leaves_light_alone(client):
-    """Switching Manual -> Thermostat while burning doesn't touch the light."""
+    """Switching Manual -> Thermostat while burning doesn't touch the light.
+
+    Thermostat runs in Home Assistant, so the IFC's own mode 2 is never sent.
+    """
     client._state[ApiAttrs.FLAME_HEIGHT] = 3
+    client._state[ApiAttrs.TEMPERATURE_UNIT] = 1
+    client._state[ApiAttrs.TARGET_TEMPERATURE] = 700
+    client.thermostat.room_f = 65.0
     client.set_operating_mode(OperatingMode.THERMOSTAT)
-    assert _sent(client) == [{ApiAttrs.OPERATING_MODE: OperatingMode.THERMOSTAT}]
+    sent = _sent(client)
+    assert all(ApiAttrs.AUXILIARY not in command for command in sent)
+    assert all(ApiAttrs.OPERATING_MODE not in command for command in sent)
+    assert client.preset == Preset.THERMOSTAT
 
 
 def test_thermostat_preset_from_off_turns_light_on(client):

@@ -28,8 +28,19 @@ from homeassistant.const import (  # noqa: E402
 )
 from homeassistant.core import HomeAssistant  # noqa: E402
 
-from custom_components.proflame_connect_wifi.const import DOMAIN  # noqa: E402
-from custom_components.proflame_connect_wifi.config_flow import ConfigFlow  # noqa: E402
+import voluptuous as vol  # noqa: E402
+
+from custom_components.proflame_connect_wifi.const import (  # noqa: E402
+    CONF_AUTO_OFF_HOURS,
+    CONF_TEMPERATURE_SENSOR,
+    DEFAULT_AUTO_OFF_HOURS,
+    DOMAIN,
+)
+from custom_components.proflame_connect_wifi.config_flow import (  # noqa: E402
+    ConfigFlow,
+    ProflameOptionsFlow,
+    build_options_schema,
+)
 
 
 class MockConfigEntry:
@@ -177,3 +188,43 @@ async def test_dhcp_discovery_non_proflame_device(flow, mock_hass) -> None:
 
     assert result["type"] == "abort"
     assert result["reason"] == "not_proflame_device"
+
+
+OPTIONS_SENSOR = "sensor.living_room_temperature"
+
+
+def test_options_schema():
+    """Sensor is optional; auto-off defaults to 8 h and allows 0-24 h."""
+    schema = build_options_schema({})
+    assert schema({}) == {CONF_AUTO_OFF_HOURS: DEFAULT_AUTO_OFF_HOURS}
+    assert schema(
+        {CONF_TEMPERATURE_SENSOR: OPTIONS_SENSOR, CONF_AUTO_OFF_HOURS: 0}
+    ) == {
+        CONF_TEMPERATURE_SENSOR: OPTIONS_SENSOR,
+        CONF_AUTO_OFF_HOURS: 0,
+    }
+    with pytest.raises(vol.Invalid):
+        schema({CONF_AUTO_OFF_HOURS: 30})
+    kept = build_options_schema(
+        {CONF_AUTO_OFF_HOURS: 4, CONF_TEMPERATURE_SENSOR: OPTIONS_SENSOR}
+    )
+    assert kept({}) == {CONF_AUTO_OFF_HOURS: 4}
+
+
+@pytest.mark.asyncio
+async def test_options_flow():
+    """The options form saves what the user enters."""
+    entry = MagicMock()
+    entry.options = {CONF_AUTO_OFF_HOURS: 6}
+    flow = ProflameOptionsFlow(entry)
+    form = await flow.async_step_init()
+    assert form["type"] == "form"
+    assert form["step_id"] == "init"
+    done = await flow.async_step_init(
+        {CONF_TEMPERATURE_SENSOR: OPTIONS_SENSOR, CONF_AUTO_OFF_HOURS: 6}
+    )
+    assert done["type"] == "create_entry"
+    assert done["data"] == {
+        CONF_TEMPERATURE_SENSOR: OPTIONS_SENSOR,
+        CONF_AUTO_OFF_HOURS: 6,
+    }

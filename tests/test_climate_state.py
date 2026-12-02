@@ -6,7 +6,12 @@ from unittest.mock import patch
 
 from homeassistant.const import STATE_UNAVAILABLE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry, entity, entity_registry
+from homeassistant.helpers import (
+    device_registry,
+    entity,
+    entity_registry,
+    restore_state,
+)
 from homeassistant.helpers.entity_component import EntityComponent
 from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from proflame_test_support import OBSERVED_HARDWARE_STATE
@@ -41,6 +46,7 @@ async def test_unavailable_state_writes_use_presentation_unit(tmp_path, units):
     entity.async_setup(hass)
     await device_registry.async_load(hass)
     await entity_registry.async_load(hass)
+    await restore_state.async_load(hass)
     component = EntityComponent(logging.getLogger(__name__), "climate", hass)
     async with serve(fireplace, "127.0.0.1", 0) as server:
         client = ProflameClient(
