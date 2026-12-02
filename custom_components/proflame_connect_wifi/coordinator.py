@@ -61,7 +61,9 @@ class ProflameDataCoordinator(DataUpdateCoordinator):
         self.temperature_sensor = temperature_sensor or None
         self.thermostat.auto_off = auto_off_hours * 3600 if auto_off_hours else None
         self.room_temperature_status = "Unavailable"
-        self._pending_restore: tuple[OperatingMode, float | None] | None = None
+        self._pending_restore: (
+            tuple[OperatingMode, float | None, int | None] | None
+        ) = None
         self._evaluate_scheduled = False
         self._stopping = False
         self.async_set_updated_data(self.client.full_state)
@@ -143,12 +145,19 @@ class ProflameDataCoordinator(DataUpdateCoordinator):
         Nothing runs the thermostat until Home Assistant is back; it then
         resumes and relights the fire if the room still needs heat.
         """
+        await self.async_put_flame_out("Home Assistant is stopping")
+
+    async def async_put_flame_out(self, reason: str) -> None:
+        """Stop deciding and put the thermostat's flame out, if it runs.
+
+        Sent whenever the thermostat is active, even if no flame is reported
+        yet: an ignition may still be queued or on its way.
+        """
         self._stopping = True
-        if not self.thermostat.active or not self.thermostat.burning:
+        if not self.thermostat.active:
             return
         _LOGGER.info(
-            "%s: Home Assistant is stopping, turning the thermostat's flame off",
-            self.device_name,
+            "%s: %s, putting the thermostat's flame out", self.device_name, reason
         )
         self.client.set_state(ApiAttrs.FLAME_HEIGHT, 0)
         await self.client.async_flush(5)
@@ -230,10 +239,13 @@ class ProflameDataCoordinator(DataUpdateCoordinator):
 
     @callback
     def async_restore_thermostat(
-        self, mode: OperatingMode, auto_off_remaining: float | None
+        self,
+        mode: OperatingMode,
+        auto_off_remaining: float | None,
+        flame: int | None = None,
     ) -> None:
         """Resume a thermostat that ran before Home Assistant restarted."""
-        self._pending_restore = (mode, auto_off_remaining)
+        self._pending_restore = (mode, auto_off_remaining, flame)
         if self.client.connected:
             self._apply_restore()
 
@@ -248,6 +260,8 @@ class ProflameDataCoordinator(DataUpdateCoordinator):
                 self.device_name,
             )
             return
-        mode, auto_off_remaining = pending
+        mode, auto_off_remaining, flame = pending
         self._update_room()
-        self.thermostat.start(mode, resume=True, auto_off_remaining=auto_off_remaining)
+        self.thermostat.start(
+            mode, resume=True, auto_off_remaining=auto_off_remaining, flame=flame
+        )

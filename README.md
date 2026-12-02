@@ -50,16 +50,17 @@ the fireplace in **Manual** mode:
 | Idle | Manual with flame 0, so the fan and light keep running |
 | Switching | Heat at target − 0.5 °F or below, stop at target + 0.5 °F or above; automatic on/off switches at least 5 minutes apart, Smart flame steps at least 5 minutes apart; choosing the preset or changing the target acts at once |
 | Room temperature | The sensor chosen in the integration's options, or the fireplace's own reading (the remote's sensor) when none is chosen |
-| No temperature | A missing, unavailable, non-numeric, implausible (outside 32–104 °F) or silent (no report for 60 minutes) reading puts the flame out at once |
-| Auto-off | The fireplace turns off after a set time without a change to the preset, target or flame (options; default 8 hours, 0 disables it) |
-| Home Assistant stops | The flame is put out (Manual, flame 0); after the restart the thermostat resumes if the fireplace is still in Manual, and relights if the room needs heat |
-| Stops by itself | When the fireplace is turned off or put into the remote's own thermostat mode outside Home Assistant, when a flame it commanded doesn't appear in the reported state, or when the flame is changed outside Home Assistant |
+| No temperature | A missing, unavailable, non-numeric or implausible (outside 32–104 °F) reading puts the flame out at once, as does a chosen sensor that hasn't reported for 60 minutes (its `last_reported`; Home Assistant before 2024.3 only records changes, so there an unchanged reading counts as silent). The fireplace's own reading arrives only when it changes, so it has no silence check: auto-off is the backstop |
+| Auto-off | The fireplace turns off (sent again until it reports Off) after a set time without a change made in Home Assistant to the preset, target or flame (options; default 8 hours, 0 disables it). Changes made with the remote or app don't restart the timer |
+| Home Assistant stops, or the integration is unloaded | The flame is put out (Manual, flame 0), including an ignition still on its way; after a restart or reload (such as an options change) the thermostat resumes if the fireplace is still in Manual, at the same Thermostat flame, and relights if the room needs heat. Disabling or deleting the integration leaves the fireplace idle in Manual |
+| Stops by itself | When the fireplace is turned off, put into the remote's own thermostat mode or has its flame changed outside Home Assistant, and when a flame or the switch to Manual it commanded doesn't appear in the reported state within 20 seconds (it then also sends flame 0) |
 
 Setting the flame height while Thermostat runs changes its flame; setting it to
 0 turns the fireplace off. The climate entity reports `hvac_action` heating
 only while the fireplace reports Manual with a flame, plus the attributes
-`thermostat_active`, `thermostat_status`, `room_temperature_source` and
-`auto_off_at`. If Home Assistant crashes or loses power while the burner is lit,
+`thermostat_active`, `thermostat_status`, `thermostat_flame`,
+`room_temperature_source` and `auto_off_at`. The integration refuses to send
+`main_mode` 2 or 3 at all. If Home Assistant crashes or loses power while the burner is lit,
 the fireplace keeps burning in Manual until it is turned off.
 
 Options (**Settings → Devices & services → Proflame Fireplace → Configure**):

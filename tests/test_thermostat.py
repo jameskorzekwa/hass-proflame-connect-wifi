@@ -330,14 +330,32 @@ def test_own_mode_change_in_flight_is_not_external(client):
 
 
 def test_ignition_not_confirmed_stops(client, clock):
-    """A flame that never shows up cancels rather than retrying forever."""
+    """A flame that never shows up is put out and the thermostat gives up."""
     client.set_preset(Preset.THERMOSTAT)
     clear(client)
     clock.advance(THERMOSTAT_COMMAND_SETTLE)
     client.thermostat.evaluate()
     assert not client.thermostat.active
     assert client.thermostat.status == "Stopped: the fireplace did not turn on"
-    assert sent(client) == []
+    assert sent(client) == [{FLAME: 0}]
+
+
+def test_flame_not_confirmed_in_manual_stops(client, clock):
+    """Already in Manual: an ignition that isn't reported is put out."""
+    report(client, main_mode=OperatingMode.MANUAL, flame_control=0)
+    client.thermostat.room_f = 75.0
+    client.set_preset(Preset.THERMOSTAT)
+    echo(client)
+    client.thermostat.room_f = 60.0
+    clock.advance(THERMOSTAT_MIN_CYCLE)
+    client.thermostat.evaluate()
+    assert sent(client) == [{FLAME: 2}]
+    clear(client)
+    clock.advance(THERMOSTAT_COMMAND_SETTLE)
+    client.thermostat.evaluate()
+    assert not client.thermostat.active
+    assert client.thermostat.status == "Stopped: the fireplace did not turn on"
+    assert sent(client) == [{FLAME: 0}]
 
 
 def test_unconfirmed_off_is_retried(client, clock):
@@ -373,15 +391,25 @@ def test_auto_off(client, clock):
             "custom_components.proflame_connect_wifi.util", fromlist=["Temperature"]
         ).Temperature.fahrenheit(71)
     )
-    clear(client)
+    echo(client)
     clock.advance(3599)
     client.thermostat.evaluate()
     assert client.thermostat.active
     clock.advance(1)
     client.thermostat.evaluate()
+    off = [{FLAME: 0}, {MODE: OperatingMode.OFF}, {AUX: 0}]
+    assert sent(client) == off
+    assert client.thermostat.status == "Turning off"
+    # Not reported yet (e.g. the command was lost): sent again.
+    clear(client)
+    client.thermostat.evaluate()
+    assert sent(client) == []
+    clock.advance(THERMOSTAT_COMMAND_SETTLE)
+    client.thermostat.evaluate()
+    assert sent(client) == off
+    echo(client)
     assert not client.thermostat.active
     assert client.thermostat.status == "Turned off: no changes for 1 h"
-    assert sent(client) == [{MODE: OperatingMode.OFF}, {AUX: 0}]
 
 
 def test_manual_preset_stops_and_lights_manual(client, clock):
@@ -449,3 +477,119 @@ def test_start_rejects_other_modes(client):
     """Only Thermostat and Smart can be run here."""
     with pytest.raises(ValueError):
         client.thermostat.start(OperatingMode.MANUAL)
+
+
+# ---- review regressions ----
+
+
+def report_and_evaluate(client, **fields):
+    """Report each field as its own message, deciding after each like HA does."""
+    for key, value in fields.items():
+        report(client, **{key: value})
+        client.thermostat.evaluate()
+
+
+def test_remote_off_while_flame_off_pending_is_not_overridden(client, clock):
+    """Off from the remote before our flame-0 is reported wins: no relight."""
+    heating(client, clock)
+    client.thermostat.room_f = 71.0
+    clock.advance(THERMOSTAT_MIN_CYCLE)
+    client.thermostat.evaluate()
+    assert sent(client) == [{FLAME: 0}]
+    clear(client)
+    report_and_evaluate(client, main_mode=OperatingMode.OFF)
+    report_and_evaluate(client, flame_control=0)
+    assert not client.thermostat.active
+    assert client.thermostat.status == "Stopped: the fireplace was turned off"
+    client.thermostat.room_f = 60.0
+    clock.advance(THERMOSTAT_MIN_CYCLE * 2)
+    client.thermostat.evaluate()
+    assert sent(client) == []
+
+
+def test_remote_off_right_after_start_is_not_overridden(client, clock):
+    """Off reported after our switch to Manual: the thermostat stops."""
+    client.set_preset(Preset.SMART)
+    report_and_evaluate(client, flame_control=6, main_mode=OperatingMode.MANUAL)
+    clear(client)
+    clock.advance(2)
+    report_and_evaluate(client, main_mode=OperatingMode.OFF)
+    assert not client.thermostat.active
+    assert sent(client) == []
+
+
+def test_stale_mode_during_start_is_ignored(client, clock):
+    """The old Off reported before our Manual arrives doesn't stop the start."""
+    client.set_preset(Preset.SMART)
+    clear(client)
+    report_and_evaluate(client, main_mode=OperatingMode.OFF)
+    assert client.thermostat.active
+    assert sent(client) == []
+    report_and_evaluate(client, flame_control=6, main_mode=OperatingMode.MANUAL)
+    assert client.thermostat.burning
+    assert client.thermostat.active
+
+
+def test_flame_change_while_flame_off_pending_does_not_relight(client, clock):
+    """Setting a flame while our flame-0 is in flight only stores it."""
+    heating(client, clock)
+    client.thermostat.room_f = 71.0
+    clock.advance(THERMOSTAT_MIN_CYCLE)
+    client.thermostat.evaluate()
+    clear(client)
+    client.set_flame_height(4)
+    assert sent(client) == []
+    assert client.thermostat.flame == 4
+
+
+def test_target_change_stays_immediate_until_reported(client, clock):
+    """Other messages before the new target arrives don't cancel 'at once'."""
+    from custom_components.proflame_connect_wifi.util import Temperature
+
+    heating(client, clock)
+    client.thermostat.room_f = 70.0
+    client.thermostat.evaluate()
+    clear(client)
+    client.set_target_temperature(Temperature.fahrenheit(65))
+    assert sent(client) == [{ApiAttrs.TARGET_TEMPERATURE: 650}]
+    clear(client)
+    report_and_evaluate(client, fan_control=5)
+    assert sent(client) == []
+    report_and_evaluate(client, temperature_set=650)
+    assert sent(client) == [{FLAME: 0}]
+
+
+def test_reconnect_keeps_confirmed_state(client, clock):
+    """A flame lit elsewhere while disconnected is an outside change."""
+    client.thermostat.room_f = 75.0
+    client.set_preset(Preset.THERMOSTAT)
+    echo(client)
+    clock.advance(1)
+    client.thermostat.evaluate()
+    client._connected = False
+    client.thermostat.handle_connection(False)
+    client._connected = True
+    client._state[FLAME] = 3
+    client.thermostat.handle_connection(True)
+    clock.advance(THERMOSTAT_MIN_CYCLE)
+    client.thermostat.evaluate()
+    assert not client.thermostat.active
+    assert "changed outside" in client.thermostat.status
+    assert sent(client) == []
+
+
+def test_restore_uses_saved_thermostat_flame(client, clock):
+    """Resume heats at the saved Thermostat flame, not the default."""
+    report(client, main_mode=OperatingMode.MANUAL, flame_control=0)
+    client._stored_flame = 6
+    clear(client)
+    client.thermostat.start(OperatingMode.THERMOSTAT, resume=True, flame=3)
+    assert sent(client) == [{FLAME: 3}]
+
+
+def test_remote_modes_are_never_sent_even_directly(client):
+    """The client refuses main_mode 2/3 as a last safety net."""
+    client.set_state(MODE, OperatingMode.THERMOSTAT)
+    client.set_state(MODE, OperatingMode.SMART)
+    client.set_state(MODE, OperatingMode.MANUAL)
+    assert sent(client) == [{MODE: OperatingMode.MANUAL}]

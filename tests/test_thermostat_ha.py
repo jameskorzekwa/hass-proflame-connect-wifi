@@ -287,3 +287,68 @@ async def test_restore_waits_for_connection(tmp_path):
         await component.async_remove_entity(climate.entity_id)
     finally:
         await hass.async_stop()
+
+
+async def test_stop_puts_out_pending_ignition(tmp_path):
+    """An ignition queued but not yet reported is still put out at shutdown."""
+    hass = await make_hass(tmp_path)
+    client = make_client(mode=OperatingMode.MANUAL, flame=0)
+    client.async_flush = AsyncMock()
+    coordinator = ProflameDataCoordinator(hass, client, "Fireplace")
+    try:
+        client.set_preset(Preset.SMART)
+        assert sent(client)[-1] == {FLAME: 6}
+        assert not client.thermostat.burning
+        await coordinator._async_handle_ha_stop(None)
+        assert sent(client)[-1] == {FLAME: 0}
+        client.async_flush.assert_awaited_once_with(5)
+    finally:
+        await hass.async_stop()
+
+
+async def test_unload_puts_flame_out_before_closing(tmp_path):
+    """Unloading (disable, delete, reload) puts the thermostat's flame out."""
+    from custom_components.proflame_connect_wifi import async_unload_entry
+    from custom_components.proflame_connect_wifi.const import (
+        DOMAIN,
+        PROFLAME_CLIENT,
+        PROFLAME_COORDINATOR,
+    )
+
+    order = []
+    client = MagicMock()
+    client.close = AsyncMock(side_effect=lambda: order.append("close"))
+    coordinator = MagicMock()
+    coordinator.async_put_flame_out = AsyncMock(
+        side_effect=lambda reason: order.append("flame out")
+    )
+    hass = MagicMock()
+    hass.data = {
+        DOMAIN: {"entry": {PROFLAME_CLIENT: client, PROFLAME_COORDINATOR: coordinator}}
+    }
+    hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+    entry = MagicMock()
+    entry.entry_id = "entry"
+    assert await async_unload_entry(hass, entry)
+    assert order == ["flame out", "close"]
+
+
+async def test_restore_saved_flame(tmp_path):
+    """The Thermostat flame is saved in the state and used on resume."""
+    hass = await make_hass(tmp_path)
+    client = make_client(mode=OperatingMode.MANUAL, flame=0)
+    client._stored_flame = 6
+    coordinator = ProflameDataCoordinator(hass, client, "Fireplace")
+    stored = State(
+        "climate.fireplace_mode",
+        "heat",
+        {"preset_mode": "Thermostat", "thermostat_active": True, "thermostat_flame": 3},
+    )
+    try:
+        component, climate = await add_climate(hass, coordinator, stored)
+        assert sent(client) == [{FLAME: 3}]
+        climate.async_write_ha_state()
+        assert hass.states.get(climate.entity_id).attributes["thermostat_flame"] == 3
+        await component.async_remove_entity(climate.entity_id)
+    finally:
+        await hass.async_stop()

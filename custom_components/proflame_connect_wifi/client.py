@@ -273,17 +273,24 @@ class ProflameClient(ProflameClientBase):
 
     def set_target_temperature(self, temperature: Temperature) -> None:
         """Set the desired temperature for themostat based modes."""
+        value = None
+        if self.temperature_unit == UnitOfTemperature.CELSIUS:
+            value = int(temperature.to_celcius() * 10)
+        if self.temperature_unit == UnitOfTemperature.FAHRENHEIT:
+            value = int(temperature.to_fahrenheit() * 10)
+        if value is None:
+            return
         # The thermostat acts on the new target as soon as the fireplace
         # reports it.
-        self.thermostat.user_change()
-        if self.temperature_unit == UnitOfTemperature.CELSIUS:
-            self.set_state(
-                ApiAttrs.TARGET_TEMPERATURE, int(temperature.to_celcius() * 10)
-            )
-        if self.temperature_unit == UnitOfTemperature.FAHRENHEIT:
-            self.set_state(
-                ApiAttrs.TARGET_TEMPERATURE, int(temperature.to_fahrenheit() * 10)
-            )
+        self.thermostat.user_change(value)
+        self.set_state(ApiAttrs.TARGET_TEMPERATURE, value)
+
+    def set_state(self, field: str, value: int) -> None:
+        """Send a state update, never selecting the remote's thermostat modes."""
+        if field == ApiAttrs.OPERATING_MODE and value in REMOTE_THERMOSTAT_MODES:
+            self._warning("Refusing to send main_mode %s (needs the remote)", value)
+            return
+        super().set_state(field, value)
 
     def turn_off(self):
         """Turn off full device."""

@@ -610,3 +610,22 @@ async def test_invalid_live_control_state_disconnects(client, connections) -> No
         assert snapshots == []
         client.set_state("temperature_set", 700)
         assert client._queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_async_flush_waits_for_sent_commands_and_times_out():
+    """Flush returns once the queue drains and gives up after the timeout."""
+    client = ProflameClientBase("flush", "127.0.0.1")
+    await client.async_flush(0.1)
+    client._queue.put_nowait({"flame_control": 0})
+    await client.async_flush(0.05)
+    assert not client._queue.empty()
+
+    async def drain():
+        item = await client._queue.get()
+        client._queue.task_done()
+        return item
+
+    task = asyncio.create_task(drain())
+    await client.async_flush(1)
+    assert await task == {"flame_control": 0}

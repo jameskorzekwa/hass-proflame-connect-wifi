@@ -17,9 +17,10 @@ flame 0 (idle; fan and light keep running) from a room temperature:
   at once.
 * No valid room temperature or target means no flame.
 * The fireplace turns off after a configurable time without a change.
-* The thermostat stops when the fireplace is turned off or put into one of the
-  remote's thermostat modes outside Home Assistant, and when a flame it
-  commanded doesn't show up in the fireplace's reported state.
+* The thermostat stops when the fireplace is turned off, put into one of the
+  remote's thermostat modes or has its flame changed outside Home Assistant,
+  and puts the flame out when a flame it commanded doesn't show up in the
+  fireplace's reported state.
 
 The class is pure Python. The coordinator feeds it the room temperature and
 calls ``evaluate`` periodically and on changes.
@@ -95,12 +96,21 @@ class SoftwareThermostat:
         self.auto_off: float | None = None
         self._flame = MAX_FLAME_HEIGHT
         self._fresh_start = False
+        # Last burner state commanded (None = nothing to check) and whether
+        # the fireplace has reported it since.
         self._expect_on: bool | None = None
         self._confirmed = False
+        # The last command also switched the fireplace to Manual.
+        self._mode_pending = False
         self._command_at = 0.0
         self._switched_at: float | None = None
         self._activity_at = 0.0
         self._activity_wall = 0.0
+        # A target set from Home Assistant that the fireplace hasn't reported.
+        self._pending_target: int | None = None
+        self._pending_target_at = 0.0
+        # Auto-off sent, waiting for the fireplace to report Off.
+        self._auto_off_sent_at: float | None = None
         self._listeners: list[Callable[[], None]] = []
         client.register_callback(self.handle_state)
         client.register_connection_callback(self.handle_connection)
@@ -160,20 +170,26 @@ class SoftwareThermostat:
         *,
         resume: bool = False,
         auto_off_remaining: float | None = None,
+        flame: int | None = None,
     ) -> None:
         """Start (or switch to) Thermostat or Smart.
 
         ``resume`` restarts a thermostat that was running before Home Assistant
-        restarted: the light is left as it is.
+        restarted: the light is left as it is and ``flame`` restores the flame
+        Thermostat heated with.
         """
         if mode not in (OperatingMode.THERMOSTAT, OperatingMode.SMART):
             raise ValueError(f"Not a thermostat mode: {mode}")
         client = self._client
         was_on = client.preset_is_on
         if not self.active:
-            self._flame = constrain(client.stored_flame, 1, MAX_FLAME_HEIGHT)
+            stored = flame if flame is not None else client.stored_flame
+            self._flame = constrain(stored, 1, MAX_FLAME_HEIGHT)
             self._expect_on = None
+            self._confirmed = False
+            self._mode_pending = False
             self._switched_at = None
+            self._auto_off_sent_at = None
         self.mode = mode
         client.remember_mode(mode)
         self._fresh_start = True
@@ -197,15 +213,25 @@ class SoftwareThermostat:
         self.status = status
         self._expect_on = None
         self._confirmed = False
+        self._mode_pending = False
         self._fresh_start = False
+        self._pending_target = None
+        self._auto_off_sent_at = None
         self._notify()
 
-    def user_change(self) -> None:
-        """Note a user change: act on it at once and restart the auto-off timer."""
+    def user_change(self, target: int | None = None) -> None:
+        """Note a user change: act on it at once and restart the auto-off timer.
+
+        ``target`` is a new protocol target value: the change stays "at once"
+        until the fireplace reports it.
+        """
         if not self.active:
             return
         self._fresh_start = True
         self._mark_activity()
+        if target is not None:
+            self._pending_target = target
+            self._pending_target_at = self._clock()
 
     def set_flame(self, flame: int) -> None:
         """Set the flame height while the thermostat runs.
@@ -217,47 +243,101 @@ class SoftwareThermostat:
         self._mark_activity()
         if self.mode == OperatingMode.THERMOSTAT:
             self._flame = flame
-        if self.burning:
+        turning_off = self._expect_on is False and self._settling()
+        if self.burning and not turning_off:
             self._client.set_state(ApiAttrs.FLAME_HEIGHT, flame)
             self._command_at = self._clock()
             self._expect_on = True
             self._confirmed = False
+            self._mode_pending = False
 
     def handle_connection(self, connected: bool) -> None:
         """Forget unconfirmed commands when the connection drops."""
-        if not connected:
+        if not connected and not self._confirmed:
+            # The command may never have been sent; decide afresh later.
             self._expect_on = None
+            self._mode_pending = False
 
     def handle_state(self, key: str, value: int | str) -> None:
         """Stop when the fireplace is changed outside Home Assistant."""
         if not self.active or key != ApiAttrs.OPERATING_MODE:
             return
-        if value == OperatingMode.MANUAL or self._settling():
+        if value == OperatingMode.MANUAL:
+            self._mode_pending = False
             return
-        if value == OperatingMode.OFF:
+        if self._auto_off_sent_at is not None and value == OperatingMode.OFF:
+            hours = (self.auto_off or 0) / 3600
+            self.stop(f"Turned off: no changes for {hours:g} h")
+            return
+        if self._mode_settling():
+            # The old mode, reported before our switch to Manual arrived.
+            return
+        self._stop_external(value)
+
+    def _stop_external(self, mode: int | None) -> None:
+        if mode == OperatingMode.OFF:
             self.stop("Stopped: the fireplace was turned off")
         else:
             self.stop("Stopped: the remote's thermostat took over")
 
     def _settling(self) -> bool:
-        """Return True while a command may not be reflected in state yet."""
+        """Return True while a burner command may not be reported yet."""
         return (
             self._expect_on is not None
             and not self._confirmed
             and self._clock() - self._command_at < THERMOSTAT_COMMAND_SETTLE
         )
 
+    def _mode_settling(self) -> bool:
+        """Return True while our switch to Manual may not be reported yet."""
+        return (
+            self._mode_pending
+            and self._clock() - self._command_at < THERMOSTAT_COMMAND_SETTLE
+        )
+
+    def _target_settling(self) -> bool:
+        """Return True while a target set here isn't reported yet."""
+        if self._pending_target is None:
+            return False
+        if self._client.get_state(ApiAttrs.TARGET_TEMPERATURE) == self._pending_target:
+            self._pending_target = None
+            return False
+        if self._clock() - self._pending_target_at >= THERMOSTAT_COMMAND_SETTLE:
+            self._pending_target = None
+            return False
+        return True
+
     def _command(self, flame: int) -> None:
         """Burn at flame (0 = idle) in Manual mode."""
         client = self._client
         client.set_state(ApiAttrs.FLAME_HEIGHT, flame)
-        if client.operating_mode != OperatingMode.MANUAL:
+        self._mode_pending = client.operating_mode != OperatingMode.MANUAL
+        if self._mode_pending:
             client.set_state(ApiAttrs.OPERATING_MODE, OperatingMode.MANUAL)
         self._expect_on = flame > 0
         self._confirmed = False
         self._command_at = self._clock()
 
-    def evaluate(self) -> None:
+    def _auto_off(self, now: float) -> None:
+        """Turn the fireplace off, resending until it reports Off."""
+        client = self._client
+        if client.operating_mode == OperatingMode.OFF:
+            hours = (self.auto_off or 0) / 3600
+            self.stop(f"Turned off: no changes for {hours:g} h")
+            return
+        if (
+            self._auto_off_sent_at is None
+            or now - self._auto_off_sent_at >= THERMOSTAT_COMMAND_SETTLE
+        ):
+            client.set_state(ApiAttrs.FLAME_HEIGHT, 0)
+            client.set_state(ApiAttrs.OPERATING_MODE, OperatingMode.OFF)
+            client.set_auxiliary(False)
+            self._auto_off_sent_at = now
+        if self.status != "Turning off":
+            self.status = "Turning off"
+            self._notify()
+
+    def evaluate(self) -> None:  # noqa: C901
         """Decide whether the burner should be on and at which flame."""
         if not self.active:
             return
@@ -269,10 +349,24 @@ class SoftwareThermostat:
                 self._notify()
             return
         now = self._clock()
-        if self.auto_off and now - self._activity_at >= self.auto_off:
-            hours = self.auto_off / 3600
-            self.stop(f"Turned off: no changes for {hours:g} h")
-            client.turn_off()
+        if self._auto_off_sent_at is not None or (
+            self.auto_off and now - self._activity_at >= self.auto_off
+        ):
+            self._auto_off(now)
+            return
+
+        fresh = self._fresh_start
+        mode = client.operating_mode
+        if mode != OperatingMode.MANUAL and not fresh and not self._mode_settling():
+            if self._mode_pending:
+                # Our switch to Manual never showed up: put out any flame
+                # that lit anyway and give up.
+                client.set_state(ApiAttrs.FLAME_HEIGHT, 0)
+                self.stop("Stopped: the fireplace did not turn on")
+                return
+            # Off or handed to the remote's thermostat outside Home Assistant
+            # (only a fresh start may switch the fireplace to Manual).
+            self._stop_external(mode)
             return
 
         burning = self.burning
@@ -286,7 +380,9 @@ class SoftwareThermostat:
                 self.stop("Stopped: the flame was changed outside Home Assistant")
                 return
             if self._expect_on:
-                # Ignition didn't show up: cancel rather than retry forever.
+                # The flame never showed up: put it out in case it lit
+                # anyway, and give up rather than retry forever.
+                client.set_state(ApiAttrs.FLAME_HEIGHT, 0)
                 self.stop("Stopped: the fireplace did not turn on")
                 return
             # Off didn't take effect: retry (the safe direction).
@@ -313,9 +409,12 @@ class SoftwareThermostat:
         cycle_ok = (
             self._switched_at is None or now - self._switched_at >= THERMOSTAT_MIN_CYCLE
         )
-        fresh = self._fresh_start
         may_switch = cycle_ok or fresh or not have_temperature
-        if want == burning:
+        if (
+            want == burning
+            and mode == OperatingMode.MANUAL
+            and not self._target_settling()
+        ):
             self._fresh_start = False
 
         waiting = False
@@ -342,11 +441,16 @@ class SoftwareThermostat:
             # its own as the room warms.
             self._command(flame)
         elif (
-            not want and client.operating_mode != OperatingMode.MANUAL and not settling
+            not want
+            and fresh
+            and mode != OperatingMode.MANUAL
+            and not settling
+            and not self._mode_settling()
         ):
-            # Idle but off, or in one of the remote's modes: Manual with
+            # Starting while off, or in one of the remote's modes: Manual with
             # flame 0 keeps the fan and light running without a flame.
             self._command(0)
+            self._fresh_start = False
 
         if not have_temperature:
             self.status = (

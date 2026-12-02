@@ -46,6 +46,7 @@ async def async_setup_entry(
 ATTR_AUTO_OFF_AT = "auto_off_at"
 ATTR_ROOM_TEMPERATURE_SOURCE = "room_temperature_source"
 ATTR_THERMOSTAT_ACTIVE = "thermostat_active"
+ATTR_THERMOSTAT_FLAME = "thermostat_flame"
 ATTR_THERMOSTAT_STATUS = "thermostat_status"
 
 THERMOSTAT_PRESETS = {
@@ -95,6 +96,7 @@ class ProflameClimate(ProflameEntity, ClimateEntity, RestoreEntity):
         return {
             ATTR_THERMOSTAT_ACTIVE: thermostat.active,
             ATTR_THERMOSTAT_STATUS: thermostat.status,
+            ATTR_THERMOSTAT_FLAME: thermostat.flame if thermostat.active else None,
             ATTR_ROOM_TEMPERATURE_SOURCE: self.coordinator.room_temperature_status,
             ATTR_AUTO_OFF_AT: (
                 None
@@ -118,7 +120,10 @@ class ProflameClimate(ProflameEntity, ClimateEntity, RestoreEntity):
             deadline = dt_util.parse_datetime(auto_off_at)
             if isinstance(deadline, datetime):
                 remaining = max(0.0, (deadline - dt_util.utcnow()).total_seconds())
-        self.coordinator.async_restore_thermostat(mode, remaining)
+        flame = last.attributes.get(ATTR_THERMOSTAT_FLAME)
+        self.coordinator.async_restore_thermostat(
+            mode, remaining, flame if isinstance(flame, int) else None
+        )
 
     @property
     def hvac_action(self) -> HVACAction | None:

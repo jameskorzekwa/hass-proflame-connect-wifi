@@ -67,7 +67,12 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    client: ProflameClient = hass.data[DOMAIN][entry.entry_id][PROFLAME_CLIENT]
+    data = hass.data[DOMAIN][entry.entry_id]
+    client: ProflameClient = data[PROFLAME_CLIENT]
+    coordinator: ProflameDataCoordinator = data[PROFLAME_COORDINATOR]
+    # Nothing would run the thermostat any more: put its flame out. After a
+    # reload (such as an options change) it resumes and relights if needed.
+    await coordinator.async_put_flame_out("Unloading the integration")
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         hass.data[DOMAIN].pop(entry.entry_id)
     await client.close()
